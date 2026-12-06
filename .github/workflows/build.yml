@@ -3,11 +3,30 @@ name: Build
 on:
   push:
     branches: [ tests ]
+    tags: [ '*-dev*' ]
   pull_request:
   workflow_dispatch:
 
 jobs:
+  check-tag:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure tag points to a commit in tests
+        run: |
+          git fetch --no-tags origin tests
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || {
+            echo "Tag does not point to a commit in the tests branch"
+            exit 1
+          }
+
   build:
+    needs: check-tag
+    if: always() && (needs.check-tag.result == 'success' || needs.check-tag.result == 'skipped')
     # Apple Silicon macOS (not Intel). The Xcode toolchain emits arm64e and lipo can merge
     # the arm64 + arm64e slices, so the package hooks system processes on A12+ devices too
     # (a Linux/arm64-only build can't).
@@ -82,3 +101,24 @@ jobs:
           name: adspeed-builds-${{ steps.ver.outputs.version }}
           path: dist/
           if-no-files-found: error
+
+  release:
+    needs: [build, check-tag]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          files: |
+            dist/**/*.deb
+            dist/**/*.zip
+          fail_on_unmatched_files: true
